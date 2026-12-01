@@ -1,0 +1,6 @@
+PySide6
+numpy
+scipy
+pandas
+scikit-learn
+psutil

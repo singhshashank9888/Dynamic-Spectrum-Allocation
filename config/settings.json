@@ -1,0 +1,7 @@
+{
+    "application_name": "CogniShield",
+    "default_rf_frequency_mhz": 100.0,
+    "default_sample_rate_msps": 2.4,
+    "wifi_scan_enabled": true,
+    "rf_scan_enabled": true
+}
