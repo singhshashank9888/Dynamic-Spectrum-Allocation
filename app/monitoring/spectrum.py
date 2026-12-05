@@ -35,8 +35,7 @@ def compute_psd(samples, sample_rate=DEFAULT_SAMPLE_RATE, nfft=DEFAULT_NFFT):
     n_seg = (x.size - nfft) // hop + 1
     idx = np.arange(nfft)[None, :] + hop * np.arange(n_seg)[:, None]
     spectrum = np.fft.fft(x[idx] * window, axis=1)
-    psd = np.mean(np.abs(spectrum) ** 2, axis=0) / \
-        (sample_rate * np.sum(window ** 2))
+    psd = np.mean(np.abs(spectrum) ** 2, axis=0) / (sample_rate * np.sum(window ** 2))
     psd = np.fft.fftshift(psd)
     freqs = np.fft.fftshift(np.fft.fftfreq(nfft, 1.0 / sample_rate))
     return freqs, psd
@@ -110,15 +109,13 @@ def rank_channels(channels, power_weight=0.5, occupancy_weight=0.5):
         return []
     power = np.array([c["mean_db"] for c in channels])
     span = power.max() - power.min()
-    power_norm = (power - power.min()) / \
-        span if span > 1e-9 else np.zeros_like(power)
+    power_norm = (power - power.min()) / span if span > 1e-9 else np.zeros_like(power)
 
     ranked = []
     for c, p in zip(channels, power_norm):
         item = dict(c)
         item["power_norm"] = float(p)
-        item["score"] = float(
-            power_weight * p + occupancy_weight * c["occupancy"])
+        item["score"] = float(power_weight * p + occupancy_weight * c["occupancy"])
         ranked.append(item)
     ranked.sort(key=lambda d: (d["score"], d["mean_db"]))
     for i, item in enumerate(ranked, start=1):
@@ -128,11 +125,13 @@ def rank_channels(channels, power_weight=0.5, occupancy_weight=0.5):
 
 def scan_band(controller, start_hz=88e6, stop_hz=108e6, channel_width_hz=200_000,
               n_samples=262_144, averages=2, nfft=DEFAULT_NFFT, margin_db=10.0,
-              power_weight=0.5, occupancy_weight=0.5):
+              power_weight=0.5, occupancy_weight=0.5, should_stop=None):
     """Scan a whole band (hop by hop), then find the best channel.
 
     averages  : captures averaged per hop (more = steadier, but slower)
     margin_db : a bin counts as "busy" if it is this many dB above the noise floor
+    should_stop : optional function. If it returns True the scan stops early and
+                  scan_band returns None (used by the Stop button of the screen)
     """
     sample_rate = controller.sample_rate
     centers, step = plan_scan(start_hz, stop_hz, sample_rate)
@@ -141,13 +140,14 @@ def scan_band(controller, start_hz=88e6, stop_hz=108e6, channel_width_hz=200_000
     for center in centers:
         total = None
         for _ in range(max(1, averages)):
+            if should_stop is not None and should_stop():
+                return None
             samples = controller.read_samples(center, n_samples)
             offsets, psd = compute_psd(samples, sample_rate, nfft)
             psd = remove_dc_spike(psd)
             total = psd if total is None else total + psd
         psd = total / max(1, averages)
-        keep = (offsets >= -step / 2) & (offsets <
-                                         step / 2)   # hops fit with no gaps
+        keep = (offsets >= -step / 2) & (offsets < step / 2)   # hops fit with no gaps
         freq_parts.append(offsets[keep] + center)
         psd_parts.append(psd[keep])
 
@@ -166,6 +166,9 @@ def scan_band(controller, start_hz=88e6, stop_hz=108e6, channel_width_hz=200_000
         "psd_db": psd_db,
         "noise_floor_db": noise_floor,
         "threshold_db": noise_floor + margin_db,
+        "channel_width_hz": channel_width_hz,
+        "start_hz": start_hz,
+        "stop_hz": stop_hz,
         "channels": channels,
         "ranked": ranked,
         "best_channel": ranked[0] if ranked else None,
