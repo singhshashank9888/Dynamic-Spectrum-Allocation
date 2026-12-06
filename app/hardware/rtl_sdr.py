@@ -19,6 +19,8 @@ class RtlSdrError(Exception):
 class RtlSdrController:
     DEFAULT_SAMPLE_RATE = 2_048_000      # 2.048 MS/s, a safe rate for RTL-SDR
     SETTLE_SAMPLES = 16_384              # thrown away after every retune
+    WARMUP_SAMPLES = 524_288             # about 0.25 s, thrown away on the FIRST read
+                                         # after connect (the dongle's start-up effect)
 
     def __init__(self, sample_rate=DEFAULT_SAMPLE_RATE, gain=30.0, ppm=0,
                  device_index=0, simulate=False):
@@ -35,6 +37,7 @@ class RtlSdrController:
         self.actual_gain_db = None
         self._sdr = None
         self._connected = False
+        self._needs_warmup = False
         self._rng = np.random.default_rng(1)
         # (frequency in Hz, strength) of the fake FM stations
         self._sim_stations = [(91.0e6, 0.10), (95.2e6, 0.06),
@@ -83,6 +86,7 @@ class RtlSdrController:
 
         self._sdr = sdr
         self._connected = True
+        self._needs_warmup = True       # the first capture after opening is unreliable
 
     def _pick_gain(self, sdr):
         """The tuner accepts only certain gain steps, so use the nearest one."""
@@ -103,6 +107,7 @@ class RtlSdrController:
                 pass
         self._sdr = None
         self._connected = False
+        self._needs_warmup = False
 
     def __enter__(self):
         self.connect()
@@ -123,6 +128,11 @@ class RtlSdrController:
 
         try:
             self._sdr.center_freq = float(center_hz)
+            if self._needs_warmup:
+                # Start-up effect: right after opening, the first data is a few dB
+                # too high. Read it and throw it away before the real capture.
+                self._sdr.read_samples(self.WARMUP_SAMPLES)
+                self._needs_warmup = False
             self._sdr.read_samples(self.SETTLE_SAMPLES)       # tuner settling, discard
             samples = self._sdr.read_samples(n_samples)
         except Exception as exc:
