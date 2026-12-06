@@ -19,8 +19,8 @@ class RtlSdrError(Exception):
 class RtlSdrController:
     DEFAULT_SAMPLE_RATE = 2_048_000      # 2.048 MS/s, a safe rate for RTL-SDR
     SETTLE_SAMPLES = 16_384              # thrown away after every retune
-    WARMUP_SAMPLES = 524_288             # about 0.25 s, thrown away on the FIRST read
-                                         # after connect (the dongle's start-up effect)
+    WARMUP_SAMPLES = 2_097_152           # about 1 second of data, thrown away on the FIRST
+                                         # read after connect (the dongle's start-up effect)
 
     def __init__(self, sample_rate=DEFAULT_SAMPLE_RATE, gain=30.0, ppm=0,
                  device_index=0, simulate=False):
@@ -117,6 +117,13 @@ class RtlSdrController:
         self.disconnect()
 
     # ---------- reading ----------
+    def _discard(self, n_samples):
+        """Read n_samples and throw them away (in pieces, to save memory)."""
+        chunk = 524_288
+        while n_samples > 0:
+            self._sdr.read_samples(min(chunk, n_samples))
+            n_samples -= chunk
+
     def read_samples(self, center_hz, n_samples=262_144):
         """Tune to center_hz and return n_samples complex IQ samples."""
         if not self._connected:
@@ -128,11 +135,11 @@ class RtlSdrController:
 
         try:
             self._sdr.center_freq = float(center_hz)
-            if self._needs_warmup:
+            if self._needs_warmup and self.WARMUP_SAMPLES > 0:
                 # Start-up effect: right after opening, the first data is a few dB
                 # too high. Read it and throw it away before the real capture.
-                self._sdr.read_samples(self.WARMUP_SAMPLES)
-                self._needs_warmup = False
+                self._discard(self.WARMUP_SAMPLES)
+            self._needs_warmup = False
             self._sdr.read_samples(self.SETTLE_SAMPLES)       # tuner settling, discard
             samples = self._sdr.read_samples(n_samples)
         except Exception as exc:
