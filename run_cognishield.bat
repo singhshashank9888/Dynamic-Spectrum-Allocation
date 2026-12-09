@@ -9,5 +9,5 @@ if not exist ".venv\Scripts\python.exe" (
     exit /b 1
 )
 
-.venv\Scripts\python.exe app\main.py
-pause
+.venv\Scripts\python.exe -m app.main
+if errorlevel 1 pause

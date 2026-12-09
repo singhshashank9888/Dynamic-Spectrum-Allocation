@@ -1,0 +1,24 @@
+RTL-SDR USB DRIVER SETUP (one time per computer)
+=================================================
+
+CogniShield includes the RTL-SDR software library. Windows still needs to
+talk to the dongle through the "WinUSB" driver. Install it once:
+
+1. Plug in the RTL-SDR dongle.
+2. Download Zadig from  https://zadig.akeo.ie  and run it.
+3. In Zadig choose  Options > List All Devices.
+4. In the drop-down select  "Bulk-In, Interface (Interface 0)"
+   (it may also be called "RTL2838UHIDIR" or "RTL2832U").
+   If you see two interfaces, pick the one called Interface 0.
+5. Make sure the driver box shows  WinUSB  and click  "Replace Driver"
+   (or "Install Driver"). Wait until it says it was successful.
+6. Unplug the dongle and plug it in again.
+7. Start CogniShield, leave "Simulation" unticked, and press Start.
+
+Troubleshooting
+  - The status line shows "Driver not found": reinstall CogniShield, or
+    check that the file  drivers\rtlsdr.dll  exists in the install folder.
+  - Error "usb_open error -12" or "No supported devices found": repeat steps
+    3 to 6. Also close any other SDR program (SDR#, rtl_tcp ...).
+  - Use the dongle on a USB port directly on the PC, not through a hub.
+  - The log file is at  %LOCALAPPDATA%\CogniShield\logs\cognishield.log

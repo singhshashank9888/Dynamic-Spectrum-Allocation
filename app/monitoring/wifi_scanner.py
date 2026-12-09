@@ -1,24 +1,15 @@
 """
-app/monitoring/wifi_scanner.py
-------------------------------
-Discovers nearby Wi-Fi access points and flags suspicious ones.
+Wi-Fi discovery and basic suspicious-access-point checks.
 
-Two backends:
-  * "netsh"  - Windows. Uses `netsh wlan show networks mode=bssid`.
-               Works with any Wi-Fi card, no monitor mode needed.
-  * "scapy"  - Linux. Sniffs beacon / probe-response frames on an interface
-               in MONITOR mode (e.g. the Deal4GO AR9271). Gives real dBm and
-               can channel-hop.
-               Put the card in monitor mode first:
-                   sudo airmon-ng start wlan1      (or: sudo ip link set ... / iw ...)
-
-Windows cannot do Scapy monitor mode, so on Windows backend="auto" picks netsh.
-Run a quick test from the project root:
-    python -m app.monitoring.wifi_scanner
+Windows uses the native WLAN service through netsh; it does not require
+monitor mode or the optional AR9271 USB adapter driver. Linux can use Scapy
+with a monitor-mode interface.
 """
 from __future__ import annotations
 
+import locale
 import logging
+import os
 import platform
 import re
 import subprocess
@@ -29,6 +20,70 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
+
+NETSH_ATTEMPTS = 3            # tries before reporting "no networks"
+NETSH_RETRY_DELAY_S = 2.0
+WLAN_SCAN_WAIT_S = 3.0        # time Windows needs to finish a fresh scan
+_WLAN_TRIGGER_DISABLED = False
+
+
+def trigger_wlan_scan() -> bool:
+    """
+    Windows only: ask every Wi-Fi adapter for a fresh scan (WlanScan). Returns True if at least
+    one adapter accepted the request. Any problem disables this helper; the plain netsh scan
+    still works without it.
+    """
+    global _WLAN_TRIGGER_DISABLED
+    if os.name != "nt" or _WLAN_TRIGGER_DISABLED or os.environ.get("COGNISHIELD_NO_WLAN_SCAN"):
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class GUID(ctypes.Structure):
+            _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
+                        ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+        class InterfaceInfo(ctypes.Structure):          # WLAN_INTERFACE_INFO (532 bytes)
+            _fields_ = [("InterfaceGuid", GUID), ("Description", ctypes.c_wchar * 256),
+                        ("State", wintypes.DWORD)]
+
+        class InterfaceList(ctypes.Structure):          # WLAN_INTERFACE_INFO_LIST
+            _fields_ = [("Count", wintypes.DWORD), ("Index", wintypes.DWORD),
+                        ("Items", InterfaceInfo * 1)]
+
+        api = ctypes.WinDLL("wlanapi")
+        api.WlanOpenHandle.argtypes = [wintypes.DWORD, ctypes.c_void_p,
+                                       ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.HANDLE)]
+        api.WlanEnumInterfaces.argtypes = [wintypes.HANDLE, ctypes.c_void_p,
+                                           ctypes.POINTER(ctypes.POINTER(InterfaceList))]
+        api.WlanScan.argtypes = [wintypes.HANDLE, ctypes.POINTER(GUID), ctypes.c_void_p,
+                                 ctypes.c_void_p, ctypes.c_void_p]
+        api.WlanFreeMemory.argtypes = [ctypes.c_void_p]
+        api.WlanCloseHandle.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+
+        version, handle = wintypes.DWORD(), wintypes.HANDLE()
+        if api.WlanOpenHandle(2, None, ctypes.byref(version), ctypes.byref(handle)) != 0:
+            return False
+        accepted = 0
+        try:
+            interfaces = ctypes.POINTER(InterfaceList)()
+            if api.WlanEnumInterfaces(handle, None, ctypes.byref(interfaces)) == 0:
+                try:
+                    base = ctypes.addressof(interfaces.contents.Items)
+                    for i in range(interfaces.contents.Count):
+                        info = InterfaceInfo.from_address(base + i * ctypes.sizeof(InterfaceInfo))
+                        if api.WlanScan(handle, ctypes.byref(info.InterfaceGuid), None, None, None) == 0:
+                            accepted += 1
+                finally:
+                    api.WlanFreeMemory(interfaces)
+        finally:
+            api.WlanCloseHandle(handle, None)
+        return accepted > 0
+    except Exception:                                    # noqa: BLE001
+        logger.warning("Fresh Wi-Fi scan request failed; using cached results only", exc_info=True)
+        _WLAN_TRIGGER_DISABLED = True
+        return False
 
 
 @dataclass
@@ -58,7 +113,7 @@ class WiFiScanError(RuntimeError):
 class WiFiScanner:
     def __init__(self, backend: str = "auto", interface: Optional[str] = None) -> None:
         self.interface = interface
-        self.last_raw = ""                 # raw tool output of the last scan (for diagnostics)
+        self.last_raw = ""
         if backend == "auto":
             backend = "netsh" if platform.system() == "Windows" else "scapy"
         if backend not in ("netsh", "scapy"):
@@ -67,9 +122,7 @@ class WiFiScanner:
             raise WiFiScanError("The scapy backend needs a monitor-mode interface name.")
         self.backend = backend
 
-    # ------------------------------------------------------------------ #
     def scan(self, duration: float = 6.0, hop_channels: bool = True) -> List[AccessPoint]:
-        """Return access points sorted strongest first."""
         if self.backend == "netsh":
             aps = self._scan_netsh()
         else:
@@ -77,25 +130,81 @@ class WiFiScanner:
         aps.sort(key=lambda a: a.signal_dbm if a.signal_dbm is not None else -999, reverse=True)
         return aps
 
-    # ------------------------------------------------------------------ #
-    # Windows backend
-    # ------------------------------------------------------------------ #
-    def _scan_netsh(self) -> List[AccessPoint]:
+    @staticmethod
+    def _run_windows_command(args: List[str], timeout: int = 15) -> subprocess.CompletedProcess:
+        # "mbcs" uses the active Windows ANSI code page; UTF-8 can corrupt
+        # localized netsh output on some Windows installations.
+        encoding = "mbcs" if platform.system() == "Windows" else locale.getpreferredencoding(False)
+        kwargs = dict(capture_output=True, text=True, timeout=timeout, errors="replace")
+        if platform.system() == "Windows":
+            kwargs["encoding"] = encoding
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        else:
+            kwargs["encoding"] = encoding
+        return subprocess.run(args, **kwargs)
+
+    def _windows_diagnostics(self) -> str:
+        details = []
         try:
-            res = subprocess.run(
-                ["netsh", "wlan", "show", "networks", "mode=bssid"],
-                capture_output=True, text=True, timeout=20,
-                encoding="utf-8", errors="ignore",
-            )
+            interfaces = self._run_windows_command(["netsh", "wlan", "show", "interfaces"])
+            if interfaces.stdout.strip():
+                details.append("WLAN interfaces:\n" + interfaces.stdout.strip())
+            elif interfaces.stderr.strip():
+                details.append("Interface query: " + interfaces.stderr.strip())
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise WiFiScanError(f"netsh failed: {exc}") from exc
-        out = res.stdout or ""
-        self.last_raw = (out or res.stderr or "").strip()
-        return self._parse_netsh(out)
+            details.append(f"Interface query failed: {exc}")
+
+        try:
+            service = self._run_windows_command(["sc.exe", "query", "WlanSvc"], timeout=8)
+            service_text = (service.stdout or service.stderr).strip()
+            if service_text:
+                details.append("WLAN AutoConfig service:\n" + service_text)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            details.append(f"WLAN service query failed: {exc}")
+        return "\n\n".join(details)
+
+    def _scan_netsh(self) -> List[AccessPoint]:
+        """
+        `netsh` only shows the list Windows cached from its last background scan, and that
+        list is sometimes empty (adapter just woke up, scan in progress). So: ask Windows for
+        a fresh scan, and retry a few times before reporting "no networks".
+        """
+        aps: List[AccessPoint] = []
+        command = ["netsh", "wlan", "show", "networks", "mode=bssid"]
+        for attempt in range(NETSH_ATTEMPTS):
+            last_attempt = attempt == NETSH_ATTEMPTS - 1
+            if attempt:
+                time.sleep(NETSH_RETRY_DELAY_S)
+            if trigger_wlan_scan():
+                time.sleep(WLAN_SCAN_WAIT_S)
+            try:
+                res = self._run_windows_command(command, timeout=25)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                if last_attempt:
+                    raise WiFiScanError(f"Windows Wi-Fi scan could not run: {exc}") from exc
+                continue
+
+            out = (res.stdout or "").strip()
+            error = (res.stderr or "").strip()
+            self.last_raw = out or error
+            if res.returncode != 0:
+                message = error or out or f"netsh exited with code {res.returncode}"
+                if last_attempt or "permission" in message.lower():     # retrying cannot fix permissions
+                    diagnostic = self._windows_diagnostics()
+                    raise WiFiScanError(message + ("\n\n" + diagnostic if diagnostic else ""))
+                continue
+            aps = self._parse_netsh(out)
+            if aps:
+                break
+
+        if not aps:
+            diagnostic = self._windows_diagnostics()
+            self.last_raw = (self.last_raw + ("\n\n" if self.last_raw and diagnostic else "") + diagnostic).strip()
+        return aps
 
     @staticmethod
     def _parse_netsh(text: str) -> List[AccessPoint]:
-        """Parse English-locale netsh output."""
+        """Parse netsh's SSID/BSSID blocks, tolerating whitespace and case."""
         aps: List[AccessPoint] = []
         ssid, auth, enc = "", "Unknown", ""
         cur: Optional[AccessPoint] = None
@@ -107,28 +216,25 @@ class WiFiScanner:
                 cur = None
 
         for raw in text.splitlines():
-            line = raw.strip()
-            if m := re.match(r"^SSID\s+\d+\s*:\s*(.*)$", line):
+            line = raw.strip().lstrip("\ufeff")
+            if m := re.match(r"^SSID\s+\d+\s*:\s*(.*)$", line, re.I):
                 flush()
                 ssid, auth, enc = m.group(1).strip(), "Unknown", ""
-            elif m := re.match(r"^Authentication\s*:\s*(.*)$", line):
+            elif m := re.match(r"^Authentication\s*:\s*(.*)$", line, re.I):
                 auth = m.group(1).strip()
-            elif m := re.match(r"^Encryption\s*:\s*(.*)$", line):
+            elif m := re.match(r"^Encryption\s*:\s*(.*)$", line, re.I):
                 enc = m.group(1).strip()
-            elif m := re.match(r"^BSSID\s+\d+\s*:\s*([0-9A-Fa-f:]{17})", line):
+            elif m := re.match(r"^BSSID\s+\d+\s*:\s*([0-9A-Fa-f:]{17})", line, re.I):
                 flush()
-                security = "Open" if auth.lower() == "open" else f"{auth}/{enc}".strip("/")
+                security = "Open" if auth.lower() in ("open", "none") else f"{auth}/{enc}".strip("/")
                 cur = AccessPoint(ssid=ssid or "<hidden>", bssid=m.group(1).lower(), security=security)
-            elif cur and (m := re.match(r"^Signal\s*:\s*(\d+)\s*%", line)):
-                cur.signal_dbm = int(m.group(1)) / 2 - 100       # common % -> dBm approximation
-            elif cur and (m := re.match(r"^Channel\s*:\s*(\d+)", line)):
+            elif cur and (m := re.match(r"^Signal\s*:\s*(\d+)\s*%", line, re.I)):
+                cur.signal_dbm = int(m.group(1)) / 2 - 100
+            elif cur and (m := re.match(r"^Channel\s*:\s*(\d+)", line, re.I)):
                 cur.channel = int(m.group(1))
         flush()
         return aps
 
-    # ------------------------------------------------------------------ #
-    # Scapy / monitor-mode backend (Linux)
-    # ------------------------------------------------------------------ #
     def _scan_scapy(self, duration: float, hop_channels: bool) -> List[AccessPoint]:
         try:
             from scapy.all import Dot11, Dot11Beacon, Dot11Elt, Dot11ProbeResp, sniff
@@ -143,7 +249,6 @@ class WiFiScanner:
             bssid = (pkt[Dot11].addr3 or "").lower()
             if not bssid:
                 return
-
             ssid, channel = "", None
             elt = pkt.getlayer(Dot11Elt)
             while isinstance(elt, Dot11Elt):
@@ -152,19 +257,16 @@ class WiFiScanner:
                 elif elt.ID == 3 and elt.info:
                     channel = elt.info[0]
                 elt = elt.payload.getlayer(Dot11Elt)
-
             layer = pkt[Dot11Beacon] if pkt.haslayer(Dot11Beacon) else pkt[Dot11ProbeResp]
             try:
                 crypto = layer.network_stats().get("crypto", set())
                 security = "/".join(sorted(crypto)) if crypto else "Open"
             except Exception:
                 security = "Unknown"
-
             try:
                 dbm = float(pkt.dBm_AntSignal)
             except Exception:
                 dbm = None
-
             found[bssid] = AccessPoint(ssid or "<hidden>", bssid, channel, dbm, security)
 
         stop_hop = threading.Event()
@@ -196,18 +298,12 @@ class WiFiScanner:
             stop.wait(0.25)
 
 
-# ---------------------------------------------------------------------- #
-# Simple rule-based threat checks (feed these into the dashboard / AI later)
-# ---------------------------------------------------------------------- #
 def find_suspicious(aps: List[AccessPoint]) -> List[str]:
-    """Return human-readable warnings."""
     warnings: List[str] = []
-
     by_ssid: Dict[str, List[AccessPoint]] = defaultdict(list)
     for ap in aps:
         if ap.ssid != "<hidden>":
             by_ssid[ap.ssid].append(ap)
-
     for ssid, group in by_ssid.items():
         securities = {a.security for a in group}
         if len(securities) > 1:
@@ -217,21 +313,19 @@ def find_suspicious(aps: List[AccessPoint]) -> List[str]:
             )
         if any(a.is_open for a in group) and len(group) > 1:
             warnings.append(f"'{ssid}' has an OPEN access point next to secured ones")
-
     for ap in aps:
         if ap.is_open:
             warnings.append(f"Open network: '{ap.ssid}' ({ap.bssid})")
     return warnings
 
 
-# ---------------------------------------------------------------------- #
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    scanner = WiFiScanner()                      # Linux: WiFiScanner("scapy", "wlan1mon")
+    scanner = WiFiScanner()
     results = scanner.scan()
     print(f"{len(results)} access points found ({scanner.backend})\n")
     for ap in results:
         sig = f"{ap.signal_dbm:6.1f} dBm" if ap.signal_dbm is not None else "   n/a    "
         print(f"{ap.ssid[:28]:28s} {ap.bssid}  ch{str(ap.channel):>3s}  {ap.band:8s} {sig}  {ap.security}")
-    for w in find_suspicious(results):
-        print("WARNING:", w)
+    for warning in find_suspicious(results):
+        print("WARNING:", warning)

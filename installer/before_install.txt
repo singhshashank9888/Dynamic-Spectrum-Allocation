@@ -1,0 +1,21 @@
+Before you install CogniShield
+
+What you need
+  - Windows 10 or Windows 11, 64-bit.
+  - Nothing else to install: Python and all libraries are included.
+
+Optional hardware
+  - An RTL-SDR dongle for the live RF spectrum. Without it you can still use
+    the "Simulation" option to try everything.
+  - After installing, tick "Set up the RTL-SDR USB driver" on the last page
+    (or use the Start Menu entry) to finish the one-time USB driver step.
+
+For Wi-Fi scanning on Windows 11
+  - Turn on Settings > Privacy & security > Location, and allow desktop apps
+    to access your location. Windows blocks Wi-Fi scans without it.
+
+First start
+  - CogniShield asks you to create an admin account. Save the recovery code it shows:
+    it is the only way to reset a forgotten password.
+
+Click Next to continue.

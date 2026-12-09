@@ -23,21 +23,23 @@ from typing import Optional, Union
 import numpy as np
 
 logger = logging.getLogger(__name__)
+_DLL_DIRECTORY_HANDLES = []
+
 
 def _add_driver_dirs() -> None:
     """
-    Windows: let Python find librtlsdr.dll / libusb-1.0.dll without touching
-    the (read-only) Microsoft Store Python folder. Drop both DLLs into a
-    folder named `drivers` in the project root (or app/hardware/drivers).
+    Windows: let Python find rtlsdr.dll / librtlsdr.dll and their dependencies.
+    Works from the project folder (drivers/) and from the installed app.
     """
     if os.name != "nt":
         return
-    here = Path(__file__).resolve().parent
-    for folder in (here / "drivers", here.parent.parent / "drivers"):
-        if folder.is_dir():
-            os.add_dll_directory(str(folder))
-            os.environ["PATH"] = str(folder) + os.pathsep + os.environ.get("PATH", "")
-            logger.info("Using SDR driver folder: %s", folder)
+    from app.paths import driver_dirs
+
+    for folder in driver_dirs():
+        # Keep the handle alive; otherwise Python may remove the DLL search path.
+        _DLL_DIRECTORY_HANDLES.append(os.add_dll_directory(str(folder)))
+        os.environ["PATH"] = str(folder) + os.pathsep + os.environ.get("PATH", "")
+        logger.info("Using SDR driver folder: %s", folder)
 
 
 _add_driver_dirs()

@@ -1,0 +1,20 @@
+COGNISHIELD - END USER NOTICE
+
+CogniShield is a student / research project for RF spectrum monitoring,
+Wi-Fi monitoring and anomaly detection.
+
+1. The software is provided "as is", without warranty of any kind.
+2. It is a monitoring and detection aid. It is not a guarantee of security,
+   and its Wi-Fi trust list is a manual allow-list, not authentication.
+3. It only listens (receive-only RTL-SDR and passive Wi-Fi scanning). Use it
+   only on networks and in places where you are allowed to monitor, and follow
+   the radio-monitoring laws that apply where you live.
+
+Third-party components included in this installer
+  - Qt for Python (PySide6), LGPL
+  - NumPy, SciPy, scikit-learn: BSD licences
+  - pyqtgraph: MIT licence
+  - pyrtlsdr: GPL; rtl-sdr drivers (rtlsdr.dll) from the RTL-SDR Blog project,
+    GPL, source: https://github.com/rtlsdrblog/rtl-sdr-blog
+
+By clicking "I accept" you confirm that you have read this notice.
