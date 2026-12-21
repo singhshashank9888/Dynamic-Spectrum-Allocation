@@ -35,16 +35,16 @@ The final Windows installer will be built only after the hardware and
 monitoring pipeline is stable.
 
 
-## Rf monitor
+## RF Monitor
 
 Scans a radio band with an RTL-SDR dongle and ranks the channels from quietest (best) to busiest.
 
-RF Monitor after a real scan of 88 to 108 MHz
+![RF Monitor after a real scan of 88 to 108 MHz](docs/rf_monitor_screenshot.png)
 
-Run: plug in the dongle, run pip install -r requirements.txt, start run_cognishield.bat, and open the RF Monitor tab. Tick Use fake data to try it without a dongle.
+**Run:** plug in the dongle, run `pip install -r requirements.txt`, start `run_cognishield.bat`, and open the **RF Monitor** tab. Tick **Use fake data** to try it without a dongle.
 
-How it works: the band is scanned in 13 hops, the power is estimated with the Welch method, and it is split into 100 channels of 200 kHz. Each channel gets a score from its power and how often it is busy. The lowest score is the best channel. Results match the SDR++ viewer.
+**How it works:** the band is scanned in 13 hops, the power is estimated with the Welch method, and it is split into 100 channels of 200 kHz. Each channel gets a score from its power and how often it is busy. The lowest score is the best channel. Results match the SDR++ viewer.
 
-Limit: an RTL-SDR tunes from about 24 MHz to 1.7 GHz, so it cannot see 2.4 GHz Wi-Fi. We demonstrate the method on the FM band.
+**Limit:** an RTL-SDR tunes from about 24 MHz to 1.7 GHz, so it cannot see 2.4 GHz Wi-Fi. We demonstrate the method on the FM band.
 
-Code: app/hardware/rtl_sdr.py, app/monitoring/spectrum.py, app/ui/rf_monitor.py.
+*Code: `app/hardware/rtl_sdr.py`, `app/monitoring/spectrum.py`, `app/ui/rf_monitor.py`.*
